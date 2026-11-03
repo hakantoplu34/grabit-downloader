@@ -111,6 +111,17 @@ textarea#url:focus{border-color:var(--accent)}
 .cardfoot{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
 .cardfoot .btn{height:42px}
 
+.upd{display:none;align-items:center;gap:12px;background:rgba(62,207,142,.08);border:1px solid rgba(62,207,142,.35);border-radius:14px;padding:10px 12px 10px 16px;margin-bottom:16px;font-size:14px}
+.upd.show{display:flex}
+.upd span#updText{flex:1}
+.upd .btn{height:38px}
+.upd-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+.verline{color:var(--dim);font-size:12px;margin:-4px 0 14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.verline button{background:none;border:none;color:var(--muted);text-decoration:underline;font-size:12px;padding:0}
+.job.convert .bar i{background:linear-gradient(90deg,#6c8cff,#9db1ff)}
+.jnote{color:var(--warn);font-size:12px;margin-top:6px}
+.overlay{position:fixed;inset:0;background:rgba(14,15,18,.92);display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;z-index:30;color:var(--muted)}
+.overlay.show{display:flex}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);background:var(--panel2);border:1px solid var(--line);padding:10px 16px;border-radius:12px;opacity:0;transition:.25s;font-size:14px;z-index:20;pointer-events:none}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 
@@ -131,6 +142,12 @@ textarea#url:focus{border-color:var(--accent)}
     <button class="iconbtn" id="quitBtn" title="GrabIt'i kapat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"/><path d="M6.4 6.4a8 8 0 1 0 11.2 0"/></svg></button>
     <button class="iconbtn" id="openSettings" title="Ayarlar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   </header>
+
+  <div class="upd" id="upd">
+    <span class="upd-dot"></span>
+    <span id="updText"></span>
+    <button class="btn primary" id="updBtn">Şimdi güncelle</button>
+  </div>
 
   <section class="hero">
     <div class="inputrow">
@@ -168,6 +185,7 @@ textarea#url:focus{border-color:var(--accent)}
     <button class="tab on" data-f="all">Tümü</button>
     <button class="tab" data-f="active">Aktif</button>
     <button class="tab" data-f="done">Biten</button>
+    <button class="linkbtn" id="convFolder" title="İndirme klasöründeki MKV/WebM dosyalarını Mac ve Adobe'de açılan MP4'e çevirir">MKV'leri MP4'e çevir</button>
     <button class="linkbtn" id="clearDone">Bitenleri temizle</button>
   </div>
   <div class="jobs" id="jobs"></div>
@@ -205,10 +223,11 @@ textarea#url:focus{border-color:var(--accent)}
       <div class="field">
         <label>Dosya formatı</label>
         <select id="sCont">
-          <option value="auto">Otomatik (MP4/MKV)</option>
-          <option value="mp4">Her zaman MP4</option>
-          <option value="mkv">Her zaman MKV</option>
+          <option value="mac">MP4 — her yerde açılır</option>
+          <option value="mp4">MP4 — dönüştürmeden</option>
+          <option value="orijinal">Orijinal (MKV/WebM)</option>
         </select>
+        <small id="sContHint"></small>
       </div>
     </div>
     <div class="field">
@@ -231,6 +250,7 @@ textarea#url:focus{border-color:var(--accent)}
         <label class="check" style="margin-top:10px"><input type="checkbox" id="sSubs"> Altyazıları da indir (TR/EN)</label>
       </div>
     </div>
+    <div class="verline" id="verLine"></div>
     <div class="cardfoot">
       <button class="btn" id="closeSettings">Kapat</button>
       <button class="btn primary" id="saveSettings">Kaydet</button>
@@ -239,6 +259,7 @@ textarea#url:focus{border-color:var(--accent)}
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="overlay" id="overlay"><div class="spin"></div><div id="overlayText">Güncelleniyor…</div></div>
 
 <script>
 const $ = s => document.querySelector(s);
@@ -257,7 +278,43 @@ const fmtDur = s => { s=Math.round(s||0); if(!s) return ''; const h=Math.floor(s
 const fmtEta = s => { if(s==null||s<0) return ''; s=Math.round(s); if(s<60) return s+' sn'; if(s<3600) return Math.floor(s/60)+' dk '+(s%60)+' sn'; return Math.floor(s/3600)+' sa '+Math.floor(s%3600/60)+' dk'; };
 const urlsIn = t => (t.match(/https?:\/\/[^\s<>"']+/gi) || []);
 
-let current = null, chosen = 'best', settings = {}, filter = 'all', lastJobs = [];
+let current = null, chosen = 'best', settings = {}, filter = 'all', lastJobs = [], status = {};
+
+function renderUpdate(){
+  const u = (status && status.update) || {};
+  const box = $('#upd');
+  if(u.state === 'hazir'){
+    $('#updText').textContent = `Yeni sürüm hazır: v${u.version}. Şimdi güncelleyebilir ya da bir sonraki açılışta otomatik kurulmasını bekleyebilirsin.`;
+    box.classList.add('show');
+  } else box.classList.remove('show');
+  const vl = $('#verLine');
+  if(vl){
+    const st = {guncel:'güncel', indiriliyor:`v${u.version} indiriliyor…`, hazir:`v${u.version} kurulmaya hazır`, hata:'güncelleme kontrol edilemedi'}[u.state] || 'güncellemeler otomatik';
+    vl.innerHTML = `GrabIt Downloader v${esc(status.version||'')} · ${esc(st)} <button id="checkUpd">Şimdi kontrol et</button>`;
+    $('#checkUpd').onclick = async () => {
+      $('#checkUpd').textContent = 'kontrol ediliyor…';
+      try{ const r = await api('/api/update/check', {}); status.update = r.update; }catch(e){}
+      renderUpdate();
+      if(status.update.state === 'guncel') toast('En güncel sürümü kullanıyorsun');
+    };
+  }
+}
+$('#updBtn').onclick = async () => {
+  const active = lastJobs.filter(j => j.status==='running'||j.status==='queued').length;
+  if(active && !confirm(`${active} indirme sürüyor. Güncelleme için durdurulacak, sonra "Devam et" ile kaldığı yerden sürer. Devam edilsin mi?`)) return;
+  const oldV = status.version;
+  try{ await api('/api/update/apply', {}); }catch(e){ toast(e.message); return; }
+  $('#overlay').classList.add('show');
+  clearTimeout(pollTimer);
+  const t0 = Date.now();
+  const wait = async () => {
+    try{ const s = await (await fetch('/api/status')).json(); if(s.version && s.version !== oldV){ location.reload(); return; } }catch(e){}
+    if(Date.now() - t0 > 180000){ $('#overlayText').textContent = 'Güncelleme uzun sürdü. GrabIt\'i kapatıp tekrar aç.'; return; }
+    setTimeout(wait, 1500);
+  };
+  setTimeout(wait, 2000);
+};
+setInterval(loadStatus, 60000);
 
 // ---------- durum ----------
 async function loadStatus(){
@@ -268,6 +325,7 @@ async function loadStatus(){
     p.push(`<span class="pill ${s.ffmpeg?'ok':'bad'}" title="${s.ffmpeg?'4K/8K birleştirme ve MP3 hazır':'ffmpeg yok: 4K ve MP3 çalışmaz. Başlatma dosyasını tekrar çalıştır.'}"><b></b>ffmpeg</span>`);
     p.push(`<span class="pill ${s.js?'ok':'bad'}" title="${s.js?'YouTube imza çözücü hazır ('+esc(s.js_name)+')':'deno yok: YouTube yüksek kaliteler çalışmayabilir. Başlatma dosyasını tekrar çalıştır.'}"><b></b>${s.js?esc(s.js_name):'deno'}</span>`);
     $('#pills').innerHTML = p.join('');
+    status = s; renderUpdate();
   }catch(e){ $('#pills').innerHTML = '<span class="pill bad"><b></b>Bağlantı yok</span>'; }
 }
 
@@ -343,6 +401,14 @@ $('#dlBtn').onclick = async () => {
 
 // ---------- indirmeler ----------
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => { filter=t.dataset.f; document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x===t)); renderJobs(); });
+$('#convFolder').onclick = async () => {
+  if(!confirm("İndirme klasöründeki MKV/WebM dosyaları Mac ve Adobe'de açılan MP4'e çevrilecek. Çevrilen dosyanın orijinali silinir. Başlatılsın mı?")) return;
+  try{
+    const r = await api('/api/convert-folder', {});
+    toast(r.count ? `${r.count} dosya sıraya eklendi` : 'Klasörde çevrilecek MKV/WebM dosyası yok');
+    refreshJobs();
+  }catch(e){ toast(e.message); }
+};
 $('#clearDone').onclick = async () => { await api('/api/clear', {}); refreshJobs(); };
 $('#openFolder').onclick = () => api('/api/open-folder', {}).catch(e=>toast(e.message));
 
@@ -357,7 +423,10 @@ function renderJobs(){
     const pct = j.status==='done' ? 100 : (j.percent||0);
     const st = j.status==='running' ? (j.stage||'İndiriliyor') : (j.status==='stopped' ? j.stage : STATUS[j.status]);
     const bits = [];
-    if(j.status==='running' || j.status==='stopped'){
+    if(j.status==='running' && j.phase==='convert'){
+      if(pct) bits.push(pct.toFixed(1)+'%');
+      if(j.eta!=null) bits.push('kalan '+fmtEta(j.eta));
+    } else if(j.status==='running' || j.status==='stopped'){
       if(pct) bits.push(pct.toFixed(1)+'%');
       if(j.total) bits.push(fmtSize(j.downloaded)+' / '+fmtSize(j.total));
       if(j.speed) bits.push(fmtSize(j.speed)+'/sn');
@@ -366,9 +435,12 @@ function renderJobs(){
     const acts = [];
     if(j.status==='running'||j.status==='queued') acts.push(`<button data-a="stop">Durdur</button>`);
     if(j.status==='stopped'||j.status==='error') acts.push(`<button data-a="resume">${j.status==='error'?'Tekrar dene':'Devam et'}</button>`);
-    if(j.status==='done'){ acts.push(`<button data-a="open">Aç</button>`); acts.push(`<button data-a="reveal">Klasörde göster</button>`); }
+    if(j.status==='done'){
+      if(/\.(mkv|webm)$/i.test(j.filepath||'')) acts.push(`<button data-a="convert">MP4'e çevir</button>`);
+      acts.push(`<button data-a="open">Aç</button>`); acts.push(`<button data-a="reveal">Klasörde göster</button>`);
+    }
     acts.push(`<button class="x" data-a="remove" title="Listeden kaldır (dosya silinmez)">✕</button>`);
-    return `<div class="job ${j.status}" data-id="${j.id}">
+    return `<div class="job ${j.status} ${j.status==='running'&&j.phase==='convert'?'convert':''}" data-id="${j.id}">
       <div class="jt" style="background-image:${j.thumbnail?`url(&quot;${esc(j.thumbnail)}&quot;)`:'none'}"></div>
       <div class="jb">
         <div class="jtitle" title="${esc(j.title)}">${esc(j.title)}</div>
@@ -376,6 +448,7 @@ function renderJobs(){
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="jstate"><span class="st">${esc(st)}</span>${bits.map(b=>`<span>${esc(b)}</span>`).join('')}</div>
         ${j.status==='error'&&j.error?`<div class="jerr">${esc(j.error)}</div>`:''}
+        ${j.status==='done'&&j.note?`<div class="jnote">${esc(j.note)}</div>`:''}
       </div>
       <div class="jact">${acts.join('')}</div>
     </div>`;
@@ -406,7 +479,15 @@ function fillSettings(){
   $('#sDir').value = settings.download_dir; $('#sPar').value = settings.max_parallel; $('#sFrag').value = settings.fragments;
   $('#sQual').value = settings.default_quality; $('#sCont').value = settings.container; $('#sCook').value = settings.cookies_browser;
   $('#sLim').value = settings.speed_limit_mb; $('#sSubs').checked = !!settings.subtitles;
+  contHint(); renderUpdate();
 }
+const CONT_HINT = {
+  mac: 'Mac, iPhone, Adobe Premiere ve Windows\'ta açılır. Gerekirse indirdikten sonra H.264/HEVC\'ye çevirir.',
+  mp4: 'Sadece uzantıyı MP4 yapar, hızlıdır. VP9/AV1 videolar Mac ve Adobe\'de açılmayabilir.',
+  orijinal: 'Sitenin verdiği haliyle kaydeder (çoğu zaman MKV/WebM). VLC ile açılır.'
+};
+function contHint(){ $('#sContHint').textContent = CONT_HINT[$('#sCont').value] || ''; }
+$('#sCont').addEventListener('change', contHint);
 $('#openSettings').onclick = () => { fillSettings(); $('#settings').classList.add('show'); };
 $('#closeSettings').onclick = () => $('#settings').classList.remove('show');
 $('#settings').onclick = e => { if(e.target.id==='settings') $('#settings').classList.remove('show'); };

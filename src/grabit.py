@@ -8,16 +8,20 @@ Arayüz tarayıcıda açılır; program sadece bu bilgisayardan (127.0.0.1) eri�
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
 import re
+import ssl
 import shutil
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import uuid
+import zipfile
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,7 +36,7 @@ except ImportError:  # pragma: no cover
           "(Windows: GrabIt-Baslat.bat, Mac: GrabIt-Baslat.command).\n")
     sys.exit(1)
 
-VERSION = "1.1.0"
+VERSION = "1.3.0"
 APP_NAME = "GrabIt Downloader"
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
@@ -48,7 +52,7 @@ DEFAULT_SETTINGS = {
     "download_dir": str(Path.home() / "Downloads" / "GrabIt"),
     "max_parallel": 3,               # aynı anda kaç indirme
     "fragments": 8,                  # bir videoyu kaç parçadan paralel çeksin
-    "container": "auto",             # auto | mp4 | mkv
+    "container": "mac",              # mac (her yerde açılan MP4) | mp4 (dönüştürmeden) | orijinal
     "cookies_browser": "",           # "" | chrome | firefox | edge | safari | brave | opera | vivaldi
     "default_quality": "best",
     "subtitles": False,              # Türkçe/İngilizce altyazıyı da indir
@@ -130,6 +134,10 @@ def load_settings() -> dict:
         s.update(json.loads(CONFIG_FILE.read_text("utf-8")))
     except Exception:
         pass
+    # eski sürüm ayarları: auto/mp4 → her yerde açılan MP4, mkv → orijinal
+    if s.get("container") not in ("mac", "mp4", "orijinal") or not s.get("_v13"):
+        s["container"] = "orijinal" if s.get("container") == "mkv" else "mac"
+        s["_v13"] = True
     return s
 
 
@@ -151,6 +159,8 @@ def get_settings() -> dict:
 def update_settings(new: dict) -> dict:
     with _settings_lock:
         for k, v in new.items():
+            if k == "container" and v not in ("mac", "mp4", "orijinal"):
+                continue
             if k not in DEFAULT_SETTINGS:
                 continue
             if k in ("max_parallel", "fragments", "speed_limit_mb"):
@@ -235,6 +245,7 @@ QUALITIES = {
     "compat": "Uyumlu MP4",
     "mp3": "MP3",
     "audio": "Ses (orijinal)",
+    "convert": "MP4'e çevir",
 }
 
 
@@ -270,7 +281,7 @@ class Job:
     PUBLIC = ("id", "url", "title", "thumbnail", "uploader", "duration", "site", "quality",
               "quality_label", "playlist", "status", "stage", "percent", "downloaded", "total",
               "speed", "eta", "error", "filepath", "files", "created", "finished",
-              "item_index", "item_count")
+              "item_index", "item_count", "phase", "note")
 
     def __init__(self, url: str, quality: str, playlist: bool = False, meta: dict | None = None):
         meta = meta or {}
@@ -298,6 +309,8 @@ class Job:
         self.finished = None
         self.item_index = 0
         self.item_count = 0
+        self.phase = "download"      # download | convert
+        self.note = ""               # tamamlandı ama uyarı (ör. dönüştürülemedi)
         self.cancel_requested = False
         # birden fazla parça (video + ses) için ağırlıklı ilerleme
         self._req: list[tuple] = []          # (format_id, tahmini boyut, sadece_ses)
@@ -366,6 +379,16 @@ class Manager:
     # --- kuyruk --------------------------------------------------------------
     def add(self, url, quality, playlist=False, meta=None) -> Job:
         j = Job(url, quality, playlist, meta)
+        with self.lock:
+            self.jobs[j.id] = j
+            self.order.append(j.id)
+            self.wakeup.notify_all()
+        self.touch()
+        return j
+
+    def add_convert(self, path: str) -> Job:
+        j = Job(path, "convert", False, {"title": Path(path).stem, "site": "dosya"})
+        j.filepath, j.files = path, [path]
         with self.lock:
             self.jobs[j.id] = j
             self.order.append(j.id)
@@ -495,7 +518,33 @@ def build_opts(job: Job | None, settings: dict, logger: _Logger) -> dict:
     return opts
 
 
+def run_convert_job(job: Job, mgr: Manager):
+    """İndirilmiş (ör. MKV) bir dosyayı uyumlu MP4'e çevirir."""
+    job.cancel_requested = False
+    job.note, job.error = "", ""
+    path = job.filepath or job.url
+    try:
+        if not Path(path).is_file():
+            raise RuntimeError("Dosya bulunamadı (taşınmış ya da silinmiş olabilir).")
+        if not (TOOLS.ffmpeg and TOOLS.ffprobe):
+            raise RuntimeError("ffmpeg bulunamadı. Programı kapatıp tekrar aç.")
+        new = convert_file(path, "mac", job, mgr, 1, 1)
+        job.filepath, job.files = new, [new]
+        job.title = Path(new).stem
+        job.status, job.stage, job.percent = "done", "Tamamlandı", 100.0
+        job.finished = time.time()
+    except DownloadCancelled:
+        job.status, job.stage = "stopped", "Durduruldu"
+    except Exception as e:  # noqa: BLE001
+        job.status, job.stage, job.error = "error", "Hata", f"Dönüştürülemedi: {str(e)[:200]}"
+    finally:
+        job.phase, job.speed, job.eta = "download", 0, None
+        mgr.touch()
+
+
 def run_download(job: Job, mgr: Manager):
+    if job.quality == "convert":
+        return run_convert_job(job, mgr)
     settings = get_settings()
     logger = _Logger(job)
     opts = build_opts(job, settings, logger)
@@ -524,16 +573,15 @@ def run_download(job: Job, mgr: Manager):
     elif q == "audio":
         pps.append({"key": "FFmpegExtractAudio", "preferredcodec": "best"})
     else:
-        container = settings.get("container", "auto")
+        container = settings.get("container", "mac")
         if q == "compat":
             opts["merge_output_format"] = "mp4"
-        elif container == "mp4":
-            opts["merge_output_format"] = "mp4/mkv"
-            pps.append({"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"})
-        elif container == "mkv":
-            opts["merge_output_format"] = "mkv"
         else:
+            # Birleştirme her zaman güvenli şekilde (uymazsa MKV), sonra gerekirse MP4'e çevrilir
             opts["merge_output_format"] = "mp4/mkv"
+        if container == "mac":
+            # Aynı çözünürlükte H.264/HEVC varsa onu seç → çoğu video hiç dönüştürülmeden açılır
+            opts["format_sort"] = ["res", "fps", "hdr:sdr", "vcodec:h264", "acodec:aac"]
         if settings.get("subtitles"):
             opts.update({"writesubtitles": True, "subtitleslangs": ["tr", "en"],
                          "subtitlesformat": "srt/best"})
@@ -624,6 +672,7 @@ def run_download(job: Job, mgr: Manager):
     opts["post_hooks"] = [post_hook]
 
     job.cancel_requested = False
+    job.phase = "download"
     job._req, job._part_tot, job._part_done = [], {}, {}
     job.percent = job.percent if job.status == "running" and job.percent < 100 else 0.0
     job.stage = "Video bilgileri alınıyor…"
@@ -654,6 +703,23 @@ def run_download(job: Job, mgr: Manager):
                 raise yt_dlp.utils.DownloadError(logger.last_error)
         if job.cancel_requested:
             raise DownloadCancelled()
+        job.note = ""
+        mode = settings.get("container", "mac")
+        if q not in ("mp3", "audio") and mode in ("mac", "mp4") and TOOLS.ffmpeg and TOOLS.ffprobe:
+            files = [f for f in job.files if Path(f).is_file()]
+            for i, f in enumerate(files):
+                try:
+                    new = convert_file(f, mode, job, mgr, i + 1, len(files))
+                except DownloadCancelled:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    job.note = f"MP4'e dönüştürülemedi, orijinal dosya duruyor ({str(e)[:160]})"
+                    continue
+                if new != f:
+                    job.files[job.files.index(f)] = new
+                    if job.filepath == f:
+                        job.filepath = new
+            job.phase = "download"
         job.status, job.stage, job.percent = "done", "Tamamlandı", 100.0
         if job.total:
             job.downloaded = job.total
@@ -670,7 +736,351 @@ def run_download(job: Job, mgr: Manager):
             job.error = tr_error(logger.last_error or str(e))
     finally:
         job.speed, job.eta = 0, None
+        if job.status != "running":
+            job.phase = "download"
         mgr.touch()
+
+
+# ----------------------------------------------------------------------------
+# MP4 dönüştürme: Mac (QuickTime, Fotoğraflar), Adobe Premiere/Media Encoder, iPhone,
+# WhatsApp ve Windows'ta açılsın diye. VP9/AV1 → H.264 (4K'da HEVC), Opus → AAC.
+# ----------------------------------------------------------------------------
+
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+COMPAT_V = {"h264", "hevc"}
+COMPAT_A = {"aac", "mp3", "alac", "ac3", "eac3"}
+CHILD_PROCS: set = set()
+
+
+def probe(path: str) -> dict:
+    r = subprocess.run([TOOLS.ffprobe, "-v", "error", "-print_format", "json", "-show_streams",
+                        "-show_format", path], capture_output=True, text=True, timeout=180,
+                       creationflags=NOWIN)
+    if r.returncode != 0:
+        raise RuntimeError("dosya okunamadı")
+    return json.loads(r.stdout or "{}")
+
+
+def _encoders() -> list[tuple[str, bool]]:
+    """(kodlayıcı, hevc_mi) — sırayla denenir, açılamayan atlanır."""
+    if IS_MAC:
+        return [("hevc_videotoolbox", True), ("h264_videotoolbox", False), ("libx264", False)]
+    if IS_WIN:
+        return [("h264_nvenc", False), ("h264_qsv", False), ("h264_amf", False), ("libx264", False)]
+    return [("libx264", False)]
+
+
+def _video_args(enc: str, hevc: bool, height: int, fps: float, ten_bit: bool) -> list[str]:
+    mbps = 40 if height >= 2000 else 18 if height >= 1400 else 9 if height >= 1000 else 5 if height >= 700 else 3
+    if fps > 40:
+        mbps = int(mbps * 1.5)
+    if hevc:
+        mbps = max(3, int(mbps * 0.7))
+    if enc == "libx264":
+        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
+    args = ["-c:v", enc, "-b:v", f"{mbps}M"]
+    if enc.endswith("videotoolbox"):
+        args += ["-allow_sw", "1"]
+    if hevc:
+        args += ["-tag:v", "hvc1"]
+        args += ["-profile:v", "main10", "-pix_fmt", "p010le"] if ten_bit else ["-pix_fmt", "yuv420p"]
+    else:
+        args += ["-profile:v", "high", "-pix_fmt", "yuv420p"]
+    return args
+
+
+def _run_ffmpeg(args: list[str], duration: float, job: Job, mgr: "Manager", label: str) -> tuple[bool, str]:
+    """ffmpeg'i ilerleme göstererek çalıştırır. (başarılı_mı, hata_metni)"""
+    err_path = DATA_DIR / f"ffmpeg-{job.id}.log"
+    start = time.time()
+    with open(err_path, "w", encoding="utf-8", errors="replace") as err:
+        proc = subprocess.Popen([TOOLS.ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "error",
+                                 "-progress", "pipe:1", "-nostats", *args],
+                                stdout=subprocess.PIPE, stderr=err, text=True, creationflags=NOWIN)
+        CHILD_PROCS.add(proc)
+        try:
+            for line in proc.stdout:
+                if job.cancel_requested:
+                    proc.terminate()
+                    break
+                if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                    try:
+                        sec = int(line.split("=", 1)[1]) / 1e6
+                    except ValueError:
+                        continue
+                    if duration > 0 and sec > 0:
+                        pct = min(99.9, 100 * sec / duration)
+                        job.percent = round(pct, 1)
+                        elapsed = time.time() - start
+                        job.eta = int(elapsed * (duration - sec) / sec) if elapsed > 2 else None
+                        job.stage = label
+                        mgr.touch()
+            proc.wait()
+        finally:
+            CHILD_PROCS.discard(proc)
+    msg = ""
+    try:
+        msg = err_path.read_text("utf-8", "replace").strip().splitlines()[-1:] or [""]
+        msg = msg[0]
+        err_path.unlink()
+    except Exception:
+        pass
+    if job.cancel_requested:
+        raise DownloadCancelled()
+    return proc.returncode == 0, msg
+
+
+def _convert_run(base, audio, tail, tmp, video_ok, vcodec, height, fps, ten_bit, n, duration, job, mgr):
+    ok, err = False, ""
+    if video_ok:
+        # Görüntü zaten uyumlu: sadece kabı değiştir (saniyeler sürer)
+        vargs = ["-c:v", "copy"] + (["-tag:v", "hvc1"] if vcodec == "hevc" else [])
+        job.stage = "MP4'e çevriliyor" + n
+        mgr.touch()
+        ok, err = _run_ffmpeg(base + vargs + audio + tail, duration, job, mgr, "MP4'e çevriliyor" + n)
+    else:
+        for enc, hevc in _encoders():
+            use_hevc = hevc and height > 1440          # 4K ve üstü HEVC, altı H.264
+            if hevc and not use_hevc:
+                continue
+            label = "Mac/Adobe uyumlu MP4'e dönüştürülüyor" + n
+            job.stage = label
+            mgr.touch()
+            ok, err = _run_ffmpeg(base + _video_args(enc, use_hevc, height, fps, ten_bit) + audio + tail,
+                                  duration, job, mgr, label)
+            if ok:
+                break
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+    return ok, err
+
+
+def convert_file(path: str, mode: str, job: Job, mgr: "Manager", idx: int, total: int) -> str:
+    """Dosyayı gerekiyorsa uyumlu MP4'e çevirir; yeni yolu döndürür."""
+    src = Path(path)
+    info = probe(path)
+    streams = info.get("streams") or []
+    v = next((s for s in streams if s.get("codec_type") == "video"
+              and not (s.get("disposition") or {}).get("attached_pic")), None)
+    a = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if v is None:
+        return path  # sadece ses vb.
+    vcodec, acodec = v.get("codec_name", ""), (a or {}).get("codec_name", "")
+    is_mp4 = src.suffix.lower() in (".mp4", ".m4v")
+    audio_ok = a is None or acodec in COMPAT_A
+    video_ok = vcodec in COMPAT_V if mode == "mac" else True
+    hevc_tag_ok = vcodec != "hevc" or v.get("codec_tag_string") == "hvc1"
+    if is_mp4 and audio_ok and video_ok and (mode != "mac" or hevc_tag_ok):
+        return path
+
+    target = src.with_suffix(".mp4")
+    tmp = src.with_name(src.stem + ".donusum.mp4")
+    try:
+        duration = float((info.get("format") or {}).get("duration") or v.get("duration") or 0)
+    except ValueError:
+        duration = 0
+    try:
+        num, den = (v.get("avg_frame_rate") or "0/1").split("/")
+        fps = float(num) / float(den or 1)
+    except (ValueError, ZeroDivisionError):
+        fps = 30
+    height = int(v.get("height") or 0)
+    ten_bit = "10" in (v.get("pix_fmt") or "")
+    n = f" ({idx}/{total})" if total > 1 else ""
+
+    base = ["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0", "-sn", "-dn"]
+    audio = ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "192k"]
+    tail = ["-movflags", "+faststart", str(tmp)]
+    job.phase = "convert"
+    job.speed, job.eta, job.percent = 0, None, 0.0
+
+    try:
+        ok, err = _convert_run(base, audio, tail, tmp, video_ok, vcodec, height, fps, ten_bit, n,
+                               duration, job, mgr)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    if not ok:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        raise RuntimeError(err or "ffmpeg hatası")
+    os.replace(tmp, target)
+    if target != src:
+        try:
+            src.unlink()
+        except FileNotFoundError:
+            pass
+    return str(target)
+
+
+def kill_children():
+    for p in list(CHILD_PROCS):
+        try:
+            p.kill()
+        except Exception:
+            pass
+
+
+# ----------------------------------------------------------------------------
+# Otomatik güncelleme (GitHub Releases)
+# ----------------------------------------------------------------------------
+
+REPO = "hakantoplu34/grabit-downloader"
+UPDATE_META_URL = os.environ.get("GRABIT_UPDATE_URL") or f"https://github.com/{REPO}/releases/latest/download/surum.json"
+STAGE_DIR = DATA_DIR / "guncelleme"
+UPDATE = {"state": "", "version": "", "error": "", "checked": 0}
+UPDATE_FILES = ("grabit.py", "requirements.txt")
+RESTART = {"requested": False}
+
+
+def _ver(v: str) -> tuple:
+    nums = [int(x) for x in re.findall(r"\d+", str(v))[:3]]
+    return tuple(nums + [0] * (3 - len(nums)))
+
+
+def _https(url: str, timeout: int = 30):
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        ctx = ssl.create_default_context()
+    req = urllib.request.Request(url, headers={"User-Agent": f"GrabIt-Downloader/{VERSION}"})
+    return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+
+
+def staged_update():
+    best = None
+    if STAGE_DIR.is_dir():
+        for d in STAGE_DIR.iterdir():
+            if d.is_dir() and (d / "HAZIR").exists() and _ver(d.name) > _ver(VERSION):
+                if best is None or _ver(d.name) > _ver(best.name):
+                    best = d
+    return best
+
+
+def check_update():
+    UPDATE["checked"] = time.time()
+    with _https(UPDATE_META_URL) as r:
+        meta = json.loads(r.read().decode("utf-8"))
+    v = str(meta.get("version", ""))
+    if not v or _ver(v) <= _ver(VERSION):
+        UPDATE.update(state="guncel", version=v, error="")
+        return
+    st = staged_update()
+    if st is not None and _ver(st.name) >= _ver(v):
+        UPDATE.update(state="hazir", version=st.name, error="")
+        return
+    UPDATE.update(state="indiriliyor", version=v, error="")
+    STAGE_DIR.mkdir(parents=True, exist_ok=True)
+    part = STAGE_DIR / f"{v}.zip.part"
+    h = hashlib.sha256()
+    with _https(meta["url"], timeout=60) as r, open(part, "wb") as f:
+        while True:
+            chunk = r.read(256 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+            f.write(chunk)
+    if h.hexdigest() != meta.get("sha256"):
+        part.unlink(missing_ok=True)
+        raise RuntimeError("güncelleme dosyası doğrulanamadı")
+    dest = STAGE_DIR / v
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    with zipfile.ZipFile(part) as z:
+        for m in z.infolist():
+            name = m.filename.replace("\\", "/")
+            if m.is_dir() or name.startswith("/") or ".." in name.split("/"):
+                continue
+            if not (name in UPDATE_FILES or name.startswith("web/")):
+                continue
+            out = dest / name
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(z.read(m))
+    part.unlink(missing_ok=True)
+    if not (dest / "grabit.py").is_file():
+        shutil.rmtree(dest, ignore_errors=True)
+        raise RuntimeError("güncelleme paketi eksik")
+    (dest / "HAZIR").write_text(v)
+    UPDATE.update(state="hazir", version=v, error="")
+
+
+def updater_loop():
+    if os.environ.get("GRABIT_NO_UPDATE"):
+        return
+    time.sleep(8)
+    while True:
+        try:
+            check_update()
+        except Exception as e:  # noqa: BLE001
+            UPDATE.update(state="hata", error=str(e)[:200])
+        time.sleep(6 * 3600)
+
+
+def install_requirements(req: Path) -> bool:
+    uv = os.environ.get("GRABIT_UV")
+    if uv and Path(uv).is_file():
+        cmd = [uv, "pip", "install", "--python", sys.executable, "-U", "-r", str(req)]
+    else:
+        cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q", "-U", "-r", str(req)]
+    try:
+        return subprocess.run(cmd, timeout=1200, creationflags=NOWIN).returncode == 0
+    except Exception:
+        return False
+
+
+def apply_staged() -> str | None:
+    """İndirilmiş güncellemeyi programın klasörüne kurar. Kurulan sürümü döndürür."""
+    d = staged_update()
+    if d is None:
+        return None
+    backup = STAGE_DIR / "yedek"
+    shutil.rmtree(backup, ignore_errors=True)
+    backup.mkdir(parents=True)
+    old_req = (APP_DIR / "requirements.txt").read_text("utf-8") if (APP_DIR / "requirements.txt").exists() else ""
+    try:
+        for f in UPDATE_FILES:
+            if (APP_DIR / f).exists():
+                shutil.copy2(APP_DIR / f, backup / f)
+        if WEB_DIR.is_dir():
+            shutil.copytree(WEB_DIR, backup / "web")
+        for f in UPDATE_FILES:
+            if (d / f).exists():
+                shutil.copy2(d / f, APP_DIR / f)
+        if (d / "web").is_dir():
+            shutil.copytree(d / "web", WEB_DIR, dirs_exist_ok=True)
+        new_req = (APP_DIR / "requirements.txt").read_text("utf-8")
+        if new_req != old_req and not install_requirements(APP_DIR / "requirements.txt"):
+            raise RuntimeError("gerekli paketler kurulamadı")
+    except Exception as e:  # noqa: BLE001
+        print("  Güncelleme kurulamadı, eski sürümle devam:", e)
+        for f in UPDATE_FILES:
+            if (backup / f).exists():
+                shutil.copy2(backup / f, APP_DIR / f)
+        if (backup / "web").is_dir():
+            shutil.copytree(backup / "web", WEB_DIR, dirs_exist_ok=True)
+        shutil.rmtree(d, ignore_errors=True)
+        return None
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree(backup, ignore_errors=True)
+    return d.name
+
+
+def relaunch(extra: list[str] | None = None):
+    args = [sys.executable, str(APP_DIR / "grabit.py")] + [a for a in sys.argv[1:]]
+    for a in extra or []:
+        if a not in args:
+            args.append(a)
+    if IS_WIN:
+        sys.exit(subprocess.call(args))
+    os.execv(sys.executable, args)
 
 
 def fetch_info(url: str, playlist: bool) -> dict:
@@ -825,6 +1235,7 @@ def pick_folder(start: str) -> str | None:
 # ----------------------------------------------------------------------------
 
 MANAGER: Manager | None = None
+HTTPD = None
 URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
 
 
@@ -885,6 +1296,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ffmpeg": bool(TOOLS.ffmpeg), "js": bool(TOOLS.deno or TOOLS.node),
                 "js_name": "deno" if TOOLS.deno else ("node" if TOOLS.node else ""),
                 "os": platform.system(), "ytdlp_age_days": _ytdlp_age_days(),
+                "update": {k: UPDATE[k] for k in ("state", "version", "error")},
             })
         if path == "/api/jobs":
             return self._json({"ok": True, "jobs": MANAGER.list()})
@@ -935,6 +1347,26 @@ class Handler(BaseHTTPRequestHandler):
                         open_path(target, reveal=(action == "reveal"))
                 return self._json({"ok": True})
 
+            m = re.fullmatch(r"/api/jobs/([0-9a-f]+)/convert", path)
+            if m:
+                job = MANAGER.get(m.group(1))
+                if not job or not job.filepath:
+                    return self._err("Dosya bulunamadı", 404)
+                return self._json({"ok": True, "job": MANAGER.add_convert(job.filepath).to_dict()})
+
+            if path == "/api/convert-folder":
+                root = Path(get_settings()["download_dir"])
+                busy = {j.filepath for j in MANAGER.jobs.values()
+                        if j.quality == "convert" and j.status in ("queued", "running")}
+                found = []
+                if root.is_dir():
+                    for f in sorted(root.rglob("*")):
+                        if (f.is_file() and f.suffix.lower() in (".mkv", ".webm", ".mov", ".avi", ".flv")
+                                and ".gecici" not in f.parts and str(f) not in busy):
+                            found.append(str(f))
+                jobs = [MANAGER.add_convert(f).to_dict() for f in found]
+                return self._json({"ok": True, "count": len(jobs)})
+
             if path == "/api/clear":
                 MANAGER.clear_finished()
                 return self._json({"ok": True})
@@ -955,6 +1387,23 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=_shutdown, daemon=True).start()
                 return
 
+            if path == "/api/update/check":
+                try:
+                    check_update()
+                except Exception as e:  # noqa: BLE001
+                    UPDATE.update(state="hata", error=str(e)[:200])
+                return self._json({"ok": True, "update": {k: UPDATE[k] for k in ("state", "version", "error")}})
+
+            if path == "/api/update/apply":
+                if staged_update() is None:
+                    return self._err("Kurulmaya hazır güncelleme yok.")
+                RESTART["requested"] = True
+                _mark_running_stopped()
+                kill_children()
+                self._json({"ok": True})
+                threading.Timer(0.4, _trigger_restart).start()
+                return
+
             if path == "/api/focus":
                 return self._json({"ok": True, "window": focus_window()})
 
@@ -972,7 +1421,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(str(e) or "Beklenmeyen hata", 500 if path != "/api/info" else 400)
 
 
+def _trigger_restart():
+    try:
+        MANAGER._save()
+    except Exception:
+        pass
+    if WINDOW is not None:
+        try:
+            WINDOW.destroy()
+            return
+        except Exception:
+            pass
+    if HTTPD is not None:
+        HTTPD.shutdown()
+
+
 def _shutdown():
+    kill_children()
     time.sleep(0.4)
     try:
         MANAGER._save()
@@ -1037,29 +1502,68 @@ def focus_window() -> bool:
     return True
 
 
-def main():
-    global MANAGER, WINDOW
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    MANAGER = Manager()
-    httpd = None
-    for port in PORTS:
-        try:
-            httpd = ThreadingHTTPServer((HOST, port), Handler)
+def _bind_server():
+    for attempt in range(12):
+        for port in PORTS:
+            try:
+                return ThreadingHTTPServer((HOST, port), Handler)
+            except OSError:
+                continue
+        if not os.environ.get("GRABIT_RESTART"):
             break
-        except OSError:
-            continue
+        time.sleep(0.5)   # yeniden başlatmada eski sürecin portu bırakmasını bekle
+    return None
+
+
+def _restart_now(httpd, extra=None):
+    """Sunucuyu kapat, indirilmiş güncellemeyi kur, programı yeni sürümle aç."""
+    kill_children()
+    try:
+        httpd.shutdown()
+    except Exception:
+        pass
+    try:
+        httpd.server_close()
+    except Exception:
+        pass
+    try:
+        MANAGER._save()
+    except Exception:
+        pass
+    v = apply_staged()
+    print("  Güncellendi →", v or "(değişiklik yok)")
+    os.environ["GRABIT_RESTART"] = "1"
+    relaunch(extra)
+
+
+def main():
+    global MANAGER, WINDOW, HTTPD
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+    # Daha önce indirilmiş bir güncelleme varsa açılışta kur ve yeni sürümle başla
+    if not os.environ.get("GRABIT_NO_UPDATE"):
+        v = apply_staged()
+        if v:
+            print(f"  Güncelleme kuruldu: {VERSION} → {v}")
+            os.environ["GRABIT_RESTART"] = "1"
+            relaunch()
+
+    MANAGER = Manager()
+    httpd = _bind_server()
     if httpd is None:
         print("[HATA] 7777-7780 portları dolu. GrabIt zaten açık olabilir: http://127.0.0.1:7777")
         webbrowser.open("http://127.0.0.1:7777")
         return
+    HTTPD = httpd
     httpd.daemon_threads = True
     url = f"http://{HOST}:{httpd.server_port}"
     print("")
-    print(f"  {APP_NAME} çalışıyor →", url)
+    print(f"  {APP_NAME} {VERSION} çalışıyor →", url)
     print("  yt-dlp", yt_dlp.version.__version__,
           "| ffmpeg:", "var" if TOOLS.ffmpeg else "YOK",
           "| JS:", "deno" if TOOLS.deno else ("node" if TOOLS.node else "YOK"))
     print("")
+    threading.Thread(target=updater_loop, daemon=True).start()
 
     # Mac'te kendi uygulama penceresinde aç (pywebview); olmazsa tarayıcıya düş
     webview = None
@@ -1084,12 +1588,15 @@ def main():
             WINDOW = None
             webbrowser.open(url)
             try:
-                while True:
-                    time.sleep(3600)
+                while not RESTART["requested"]:
+                    time.sleep(1)
             except KeyboardInterrupt:
                 pass
         # Pencere kapandı → program kapanır; süren indirmeler sonra devam ettirilebilir
         _mark_running_stopped()
+        if RESTART["requested"]:
+            _restart_now(httpd, ["--no-browser"] if WINDOW is None else None)
+        kill_children()
         try:
             MANAGER._save()
         except Exception:
@@ -1104,10 +1611,14 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        kill_children()
         try:
             MANAGER._save()
         except Exception:
             pass
+    if RESTART["requested"]:
+        # Tarayıcıdaki sayfa kendini yeniler; yeni sekme açma
+        _restart_now(httpd, ["--no-browser"])
 
 
 if __name__ == "__main__":

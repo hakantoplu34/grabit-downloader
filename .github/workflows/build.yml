@@ -26,6 +26,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="$(tr -d '[:space:]' < VERSION)"; fi
           echo "VERSION=$V" >> "$GITHUB_ENV"
+          python3 build/surum.py damgala
       - name: Derle, imzala, onaylat
         env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
@@ -53,6 +54,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="$(tr -d '[:space:]' < VERSION)"; fi
           echo "VERSION=$V" >> "$GITHUB_ENV"
+          python build/surum.py damgala
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -90,6 +92,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Otomatik güncelleme paketi
+        if: env.SKIP != '1'
+        run: |
+          python3 build/surum.py damgala
+          python3 build/surum.py paket "${{ github.repository }}"
+          cp out/surum.json out/GrabIt-Downloader-Guncelleme.zip dist/
       - name: Release oluştur
         if: env.SKIP != '1'
         env:
@@ -109,10 +117,11 @@ jobs:
 
           **Windows:** \`GrabIt-Downloader-Setup.exe\` dosyasını indirip çalıştır. "Windows bilgisayarınızı korudu" uyarısı çıkarsa **Ek bilgi → Yine de çalıştır**.
 
-          İlk açılışta gerekli bileşenler (Python, ffmpeg, yt-dlp) kendiliğinden kurulur.
+          İlk açılışta gerekli bileşenler (Python, ffmpeg, yt-dlp) kendiliğinden kurulur. Kurulduktan sonra program yeni sürümleri kendisi indirip kurar.
           EOF
           sed -i 's/^          //' notes.md
           gh release create "$TAG" --repo "${{ github.repository }}" --target "$GITHUB_SHA" \
             --title "GrabIt Downloader ${TAG#v}" --notes-file notes.md \
             dist/GrabIt-Downloader.dmg dist/GrabIt-Downloader-Mac.zip \
-            dist/GrabIt-Downloader-Setup.exe dist/GrabIt-Downloader-Windows.zip
+            dist/GrabIt-Downloader-Setup.exe dist/GrabIt-Downloader-Windows.zip \
+            dist/GrabIt-Downloader-Guncelleme.zip dist/surum.json

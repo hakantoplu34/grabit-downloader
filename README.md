@@ -27,6 +27,9 @@ Tüm dosyalar: [Releases](https://github.com/hakantoplu34/grabit-downloader/rele
 - Linki yapıştır, kaliteyi seç (En iyi / 4K / 1080p / Uyumlu MP4 / MP3), **İndir**'e bas.
 - Birden fazla link için her satıra bir link yapıştır.
 - Instagram, Facebook ya da yaş sınırlı videolar için **Ayarlar → Tarayıcı çerezlerini kullan** seçeneğinden giriş yaptığın tarayıcıyı seç.
+- Videolar **her yerde açılan MP4** olarak kaydedilir: Mac (QuickTime, Fotoğraflar), iPhone, Adobe Premiere/Media Encoder ve Windows. Site VP9/AV1 verdiyse (YouTube 4K, Instagram) indirme bitince H.264/HEVC'ye çevrilir; Mac'te ekran kartıyla yapıldığı için hızlıdır. İstersen **Ayarlar → Dosya formatı**'ndan kapatabilirsin.
+- Daha önce indirilmiş MKV/WebM dosyaları için listedeki **MKV'leri MP4'e çevir** düğmesini kullan.
+- Program yeni sürümleri **kendisi indirir**. Hazır olunca üstte "Yeni sürüm hazır" yazar: **Şimdi güncelle**'ye basabilir ya da bir sonraki açılışta otomatik kurulmasını bekleyebilirsin.
 - İndirme motoru (yt-dlp) her gün kendiliğinden güncellenir. Bir sitede indirme bozulursa uygulamayı kapatıp tekrar açmak çoğu zaman yeter.
 
 ## Kaldırma (Mac)

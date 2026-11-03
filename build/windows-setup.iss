@@ -49,5 +49,5 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\GrabIt-Baslat.bat"; WorkingDi
 Filename: "{app}\GrabIt-Baslat.bat"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: postinstall nowait skipifsilent shellexec
 
 [UninstallDelete]
-; İlk açılışta oluşturulan Python ortamı
-Type: filesandordirs; Name: "{app}\.venv"
+; İlk açılışta oluşturulan Python ortamı ve otomatik güncellemeyle gelen dosyalar
+Type: filesandordirs; Name: "{app}"

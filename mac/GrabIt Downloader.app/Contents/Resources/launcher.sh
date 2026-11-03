@@ -10,6 +10,7 @@ VENV="$SUP/venv"
 LOG="$SUP/kurulum.log"
 STAMP="$SUP/.son-guncelleme"
 REQ_STAMP="$SUP/.paketler"
+APPDIR="$SUP/app"          # programın çalıştığı (ve otomatik güncellenen) kopya
 GH="https://github.com"
 
 mkdir -p "$BIN" || exit 1
@@ -17,6 +18,7 @@ export PATH="$BIN:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 export UV_PYTHON_INSTALL_DIR="$SUP/python"
 export UV_CACHE_DIR="$SUP/cache"
 export UV_NO_PROGRESS=1
+export GRABIT_UV="$BIN/uv"   # program kendi güncellemesinde paket kurmak için kullanır
 
 log()    { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 notify() { osascript -e "display notification \"$1\" with title \"GrabIt\"" >/dev/null 2>&1; }
@@ -48,7 +50,22 @@ for p in 7777 7778 7779 7780; do
   fi
 done
 
-REQ_HASH="$(cksum < "$APP_RES/app/requirements.txt" | cut -d' ' -f1)"
+# ---- Program kopyası ----------------------------------------------------------------
+# Uygulama paketinin içi değiştirilemez (imza bozulur), program Application Support'tan
+# çalışır ve oradan otomatik güncellenir. Paket daha yeni bir sürüm taşıyorsa (yeni .dmg
+# kuruldu) ya da kopya yoksa paketteki sürüm kopyalanır.
+ver_of() { sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' "$1" 2>/dev/null | head -1; }
+ver_num() { echo "${1:-0}" | awk -F. '{ printf "%d%04d%04d", $1, $2, $3 }'; }
+BUNDLE_V="$(ver_of "$APP_RES/app/grabit.py")"
+LOCAL_V="$(ver_of "$APPDIR/grabit.py")"
+if [ ! -f "$APPDIR/grabit.py" ] || [ "$(ver_num "$BUNDLE_V")" -gt "$(ver_num "$LOCAL_V")" ]; then
+  log "program kopyalanıyor: ${LOCAL_V:-yok} → $BUNDLE_V"
+  rm -rf "$APPDIR.yeni"
+  ditto "$APP_RES/app" "$APPDIR.yeni" || fail "Program dosyaları kopyalanamadı."
+  rm -rf "$APPDIR" && mv "$APPDIR.yeni" "$APPDIR" || fail "Program dosyaları yerleştirilemedi."
+fi
+
+REQ_HASH="$(cksum < "$APPDIR/requirements.txt" | cut -d' ' -f1)"
 
 case "$(uname -m)" in
   arm64)  UV_ARCH="aarch64-apple-darwin"; DENO_ARCH="aarch64-apple-darwin"; FF_ARCH="arm64" ;;
@@ -81,7 +98,7 @@ if [ $FIRST -eq 1 ]; then
   fi
   notify "İndirme motoru kuruluyor…"
   log "paketler kuruluyor"
-  "$BIN/uv" pip install --python "$VENV/bin/python" -U -r "$APP_RES/app/requirements.txt" >> "$LOG" 2>&1 \
+  "$BIN/uv" pip install --python "$VENV/bin/python" -U -r "$APPDIR/requirements.txt" >> "$LOG" 2>&1 \
     || fail "İndirme motoru (yt-dlp) kurulamadı."
   date +%s > "$STAMP"; echo "$REQ_HASH" > "$REQ_STAMP"
 
@@ -112,13 +129,16 @@ else
     # Uygulamanın yeni sürümü yeni paketler istiyor (ör. uygulama penceresi)
     log "uygulama güncellendi, paketler kuruluyor"
     notify "Yeni sürüm hazırlanıyor…"
-    "$BIN/uv" pip install --python "$VENV/bin/python" -U -r "$APP_RES/app/requirements.txt" >> "$LOG" 2>&1 \
-      || fail "Yeni sürüm için gerekli paketler kurulamadı."
-    date +%s > "$STAMP"; echo "$REQ_HASH" > "$REQ_STAMP"
+    # İnternet yoksa mevcut paketlerle açılır; bir sonraki açılışta tekrar denenir
+    if "$BIN/uv" pip install --python "$VENV/bin/python" -U -r "$APPDIR/requirements.txt" >> "$LOG" 2>&1; then
+      date +%s > "$STAMP"; echo "$REQ_HASH" > "$REQ_STAMP"
+    else
+      log "UYARI: paketler kurulamadı, mevcut haliyle devam ediliyor"
+    fi
   elif [ $((now - last)) -gt 86400 ]; then
     # Günde bir kez yt-dlp'yi güncelle (siteler değiştikçe gerekli). İnternet yoksa sessizce geç.
     log "günlük güncelleme"
-    if "$BIN/uv" pip install --python "$VENV/bin/python" -U -r "$APP_RES/app/requirements.txt" >> "$LOG" 2>&1; then
+    if "$BIN/uv" pip install --python "$VENV/bin/python" -U -r "$APPDIR/requirements.txt" >> "$LOG" 2>&1; then
       date +%s > "$STAMP"
     fi
   fi
@@ -126,6 +146,8 @@ fi
 
 # ---- Çalıştır -------------------------------------------------------------------
 cd "$SUP" || exit 1
-log "başlatılıyor"
+[ -f "$SUP/grabit.log" ] && [ "$(wc -c < "$SUP/grabit.log")" -gt 5000000 ] && mv -f "$SUP/grabit.log" "$SUP/grabit.eski.log"
+[ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 5000000 ] && : > "$LOG"
+log "başlatılıyor ($(ver_of "$APPDIR/grabit.py"))"
 "$VENV/bin/python" -c "import yt_dlp" >> "$LOG" 2>&1 || { rm -f "$REQ_STAMP"; fail "İndirme motoru eksik görünüyor. GrabIt'i tekrar aç, yeniden kurulacak."; }
-exec "$VENV/bin/python" "$APP_RES/app/grabit.py" >> "$SUP/grabit.log" 2>&1
+exec "$VENV/bin/python" "$APPDIR/grabit.py" >> "$SUP/grabit.log" 2>&1
