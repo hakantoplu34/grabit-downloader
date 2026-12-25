@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover
           "(Windows: GrabIt-Baslat.bat, Mac: GrabIt-Baslat.command).\n")
     sys.exit(1)
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 APP_NAME = "GrabIt Downloader"
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
@@ -183,6 +183,8 @@ def update_settings(new: dict) -> dict:
 # ----------------------------------------------------------------------------
 
 ERROR_MAP = [
+    (r"\[Pinterest\].*No video formats found", "Bu pinde video yok, sadece görsel var."),
+    (r"\[Pinterest\w*\] e1_.*404", "Pinterest bu linki giriş yapmadan açmıyor. Pinterest'e girip pini aç ve adresinde sadece rakam olan linki (pinterest.com/pin/123…) yapıştır."),
     (r"Sign in to confirm|not a bot", "YouTube bot doğrulaması istiyor. Ayarlar'dan bir tarayıcı seçip çerezleri kullan (tarayıcıda YouTube'a giriş yapmış ol)."),
     (r"Sign in to confirm your age|age-restricted|inappropriate for some users", "Yaş sınırlı video. Ayarlar'dan giriş yaptığın tarayıcıyı seç."),
     (r"Could not copy .*cookie database|cookie database|Failed to decrypt|DPAPI", "Tarayıcı çerezleri okunamadı. Chrome/Edge açıkken çerez okunamayabiliyor: tarayıcıyı kapatıp tekrar dene ya da Ayarlar'dan Firefox seç."),
@@ -227,6 +229,39 @@ class _Logger:
 
     def error(self, msg):
         self.last_error = str(msg)
+
+
+# ----------------------------------------------------------------------------
+# Pinterest: kaydırmalı (carousel) pinlerdeki videolar
+# ----------------------------------------------------------------------------
+
+def patch_pinterest():
+    """yt-dlp carousel pinlerdeki videoları görmüyor ("No video formats found"); burada eklenir."""
+    try:
+        from yt_dlp.extractor.pinterest import PinterestBaseIE
+        original = PinterestBaseIE._extract_video
+    except (ImportError, AttributeError):
+        return  # yt-dlp'nin yapısı değişmiş: yamasız devam et
+
+    def _extract_video(self, data, extract_formats=True):
+        slots = (data.get("carousel_data") or {}).get("carousel_slots") or []
+        videos = [s["videos"] for s in slots
+                  if isinstance(s, dict) and (s.get("videos") or {}).get("video_list")]
+        if not extract_formats or not videos or (data.get("videos") or {}).get("video_list"):
+            return original(self, data, extract_formats)
+        entries = []
+        for n, v in enumerate(videos, 1):
+            entry = original(self, {**data, "videos": v, "embed": None})
+            entry["id"] = f"{data['id']}-{n}"
+            entries.append(entry)
+        if len(entries) == 1:
+            return entries[0]
+        return self.playlist_result(entries, data["id"], entries[0].get("title") or data["id"])
+
+    PinterestBaseIE._extract_video = _extract_video
+
+
+patch_pinterest()
 
 
 # ----------------------------------------------------------------------------
@@ -496,7 +531,8 @@ def build_opts(job: Job | None, settings: dict, logger: _Logger) -> dict:
         "retry_sleep_functions": {"http": lambda n: min(2 ** n, 30), "fragment": lambda n: min(2 ** n, 30)},
         "socket_timeout": 30,
         "concurrent_fragment_downloads": int(settings.get("fragments") or 8),
-        "http_chunk_size": 10 * 1024 * 1024,   # YouTube yavaşlatmasına karşı parça parça indir
+        # http_chunk_size burada verilmez: Pinterest gibi sitelerin parçalı (HLS) videolarında
+        # "Conflicting range" hatasıyla indirmeyi kilitliyor. YouTube için yt-dlp kendisi ayarlıyor.
         "buffersize": 1024 * 1024,
         "ignoreerrors": "only_download" if (job and job.playlist) else False,
         "paths": {"home": str(out_dir), "temp": str(out_dir / ".gecici")},
