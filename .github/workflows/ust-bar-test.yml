@@ -7,12 +7,16 @@ permissions:
 jobs:
   test:
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: pip install -q -r src/requirements.txt && (command -v ffmpeg || brew install -q ffmpeg)
+      - run: |
+          pip install -q -r src/requirements.txt
+          mkdir -p "$HOME/bin"
+          for t in ffmpeg ffprobe; do curl -fsSL --retry 3 "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/$t-darwin-x64" -o "$HOME/bin/$t"; chmod +x "$HOME/bin/$t"; done
+          echo "$HOME/bin" >> "$GITHUB_PATH"
       - run: python build/mac-test.py
       - uses: actions/upload-artifact@v4
         if: always()

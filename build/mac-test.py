@@ -1,5 +1,5 @@
 """Üst bar denemesi (GitHub macOS makinesi): simge, kısayol, gizleme, bildirim, çıkış."""
-import json, os, subprocess as sp, sys, time, urllib.request as U
+import json, os, subprocess as sp, sys, time, traceback, urllib.request as U
 from pathlib import Path
 import Quartz
 from AppKit import NSWorkspace
