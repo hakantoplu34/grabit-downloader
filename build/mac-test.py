@@ -2,6 +2,7 @@
 import json, os, subprocess as sp, sys, time, traceback, urllib.request as U
 from pathlib import Path
 import Quartz
+KURULU = len(sys.argv) > 1   # kurulu uygulamayı dene
 from AppKit import NSWorkspace
 OUT = Path("test-out"); OUT.mkdir(exist_ok=True)
 B = "http://127.0.0.1:7777"; bad = []
@@ -35,6 +36,23 @@ def launch():
     p = sp.Popen([sys.executable, "-u", "src/grabit.py"], stdout=open(OUT / "app.log", "a"), stderr=sp.STDOUT)
     check("sunucu acildi", wait(lambda: api("/api/status"))); time.sleep(5); return p
 CMD, OPT = Quartz.kCGEventFlagMaskCommand, Quartz.kCGEventFlagMaskAlternate
+if KURULU:
+    v = wait(lambda: api("/api/status")["version"], 60); check("deneme surumu acik", v == "1.3.9", str(v)); time.sleep(6)
+    pid = int(sp.run(["lsof", "-ti", "tcp:7777", "-sTCP:LISTEN"], capture_output=True, text=True).stdout.split()[0])
+    check("pencere ve simge", bool(wins(pid)) and bool(wins(pid, False))); shot("k1-kurulu")
+    key(13, CMD); time.sleep(2); check("cmd+W gizler", not wins(pid))
+    clip("https://www.pinterest.com/pin/227361481185872376/"); key(5, CMD | OPT)
+    d = wait(lambda: [x for x in api("/api/jobs")["jobs"] if x["status"] in ("done", "error")], 120)
+    check("indi", bool(d) and d[0]["status"] == "done", str(d and d[0]["error"])); time.sleep(.8); shot("k2-indi")
+    sp.run(["open", "/Applications/GrabIt Downloader.app"]); time.sleep(5); check("uygulamaya basinca pencere gelir", bool(wins(pid)))
+    # oturum acilisini taklit et
+    api("/api/quit", {}); time.sleep(3)
+    sys.path.insert(0, "src/web"); import ustbar, plistlib
+    check("acilista baslat", ustbar.set_login(True) and ustbar.login_enabled())
+    sp.run(plistlib.loads(ustbar.LOGIN_PLIST.read_bytes())["ProgramArguments"]); check("oturum acilisi", wait(lambda: api("/api/status"), 60)); time.sleep(6)
+    pid = int(sp.run(["lsof", "-ti", "tcp:7777", "-sTCP:LISTEN"], capture_output=True, text=True).stdout.split()[0])
+    check("penceresiz, simgeyle acildi", not wins(pid) and bool(wins(pid, False))); shot("k3-oturum"); ustbar.set_login(False); check("kapatilir", not ustbar.login_enabled())
+    print("SONUC", "TEMIZ" if not bad else bad); sys.exit(bool(bad))
 p = launch(); shot("1-acilis")
 log = (OUT / "app.log").read_text(); check("simge kuruldu", "Üst bar simgesi hazır" in log); check("kisayol alindi", "alınamadı" not in log and "kurulamadı" not in log)
 print("pencereler", wins(p.pid), wins(p.pid, False))
@@ -45,7 +63,7 @@ clip("bu link degil"); key(5, CMD | OPT); time.sleep(3); shot("3-link-yok"); che
 clip("bak: https://www.pinterest.com/pin/227361481185872376/"); key(5, CMD | OPT)
 j = wait(lambda: api("/api/jobs")["jobs"], 10); check("kisayol indirme baslatti", bool(j)); shot("4-iniyor")
 d = wait(lambda: [x for x in api("/api/jobs")["jobs"] if x["status"] in ("done", "error")], 120)
-check("indirme bitti", bool(d) and d[0]["status"] == "done", str(d and (d[0]["title"], d[0]["error"], d[0]["note"]))); time.sleep(2); shot("5-bitti")
+check("indirme bitti", bool(d) and d[0]["status"] == "done", str(d and (d[0]["title"], d[0]["error"], d[0]["note"]))); time.sleep(.8); shot("5-bitti")
 sp.run([sys.executable, "-c", "pass"])
 bar = wins(p.pid, False)
 print("ust bar", bar)

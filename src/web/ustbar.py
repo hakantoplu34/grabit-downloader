@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import objc
-from AppKit import (NSApplication, NSImage, NSMenu, NSMenuItem, NSStatusBar,
+from AppKit import (NSApplication, NSEvent, NSImage, NSMenu, NSMenuItem, NSStatusBar,
                     NSVariableStatusItemLength)
 from Foundation import NSAppleEventManager, NSObject, NSProcessInfo, NSTimer
 from PyObjCTools import AppHelper
@@ -30,7 +30,12 @@ CLOSE_MARK = Path.home() / ".grabit" / "ustbar-bilgi"
 
 _keep: list = []        # Objective-C nesneleri çöp toplayıcıya gitmesin
 _quick: set = set()     # simge/kısayolla başlatılan, bitince bildirim verilecek işler
+_flash = ["", 0.0]      # simgenin yanında kısa süre görünen yazı (bildirimler kapalıysa da anlaşılsın)
 ACTIVE = False
+
+
+def flash(text: str, seconds: float = 4):
+    _flash[:] = [text, time.time() + seconds]
 
 
 def notify(title: str, text: str):
@@ -94,11 +99,13 @@ def take_hidden_start() -> bool:
 def quick_download(core):
     urls = list(dict.fromkeys(core.URL_RE.findall(core.read_clipboard())))[:20]
     if not urls:
+        flash("link yok")
         notify("Kopyalanmış link yok", "Önce videonun linkini kopyala, sonra tekrar dene.")
         return
     busy = {j["url"] for j in core.MANAGER.list() if j["status"] in ("queued", "running")}
     new = [u for u in urls if u not in busy]
     if not new:
+        flash("zaten iniyor")
         notify("Zaten iniyor", "Bu link indirme listesinde.")
         return
     quality = core.get_settings()["default_quality"]
@@ -117,9 +124,11 @@ def _watch(core):
                 _quick.discard(jid)
             elif j.status == "done":
                 _quick.discard(jid)
+                flash("✓ indi")
                 notify("İndirildi", short(j.title, 90))
             elif j.status == "error":
                 _quick.discard(jid)
+                flash("✕ inmedi", 8)
                 notify("İndirilemedi", short(j.error or j.title, 140))
 
 
@@ -235,7 +244,10 @@ class GrabItUstBar(NSObject):
 
     def tick_(self, _):
         run = [j for j in self.core.MANAGER.list() if j["status"] == "running"]
-        title = f" %{int(sum(j['percent'] for j in run) / len(run))}" if run else ""
+        if time.time() < _flash[1]:
+            title = " " + _flash[0]
+        else:
+            title = f" %{int(sum(j['percent'] for j in run) / len(run))}" if run else ""
         if title != self.last_title:
             self.last_title = title
             self.item.button().setTitle_(title)
@@ -299,6 +311,7 @@ def start(core):
                 print("  ⌥⌘G kısayolu alınamadı (başka bir program kullanıyor olabilir)")
         except Exception as e:  # noqa: BLE001
             print("  Kısayol kurulamadı:", e)
+        _watch_cmd_w(core)
         # Pencere gizliyken macOS indirmeleri yavaşlatmasın (App Nap)
         _keep.append(NSProcessInfo.processInfo().beginActivityWithOptions_reason_(
             0x00FFFFFF & ~(1 << 20), "GrabIt indirmeleri"))
@@ -306,6 +319,18 @@ def start(core):
         print("  Üst bar simgesi hazır")
 
     AppHelper.callAfter(setup)
+
+
+def _watch_cmd_w(core):
+    """⌘W sayfanın içinde kayboluyor; tuşu uygulama düzeyinde yakala."""
+    def on_key(event):
+        if (event.modifierFlags() & 0x1E0000) == (1 << 20) \
+                and str(event.charactersIgnoringModifiers()).lower() == "w":
+            hide_window(core.WINDOW)
+            return None
+        return event
+    _keep.append(on_key)
+    _keep.append(NSEvent.addLocalMonitorForEventsMatchingMask_handler_(1 << 10, on_key))
 
 
 def hide_window(window):

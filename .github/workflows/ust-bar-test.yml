@@ -7,7 +7,7 @@ permissions:
 jobs:
   test:
     runs-on: macos-15-intel
-    timeout-minutes: 9
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,6 +18,17 @@ jobs:
           for t in ffmpeg ffprobe; do curl -fsSL --retry 3 "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/$t-darwin-x64" -o "$HOME/bin/$t"; chmod +x "$HOME/bin/$t"; done
           echo "$HOME/bin" >> "$GITHUB_PATH"
       - run: python build/mac-test.py
+      - name: Kurulu uygulamada
+        if: always()
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/hakantoplu34/grabit-downloader/main/kur.sh | bash
+          for i in $(seq 60); do curl -s -m 1 http://127.0.0.1:7777/api/status | grep -q ytdlp && break; sleep 3; done
+          curl -s http://127.0.0.1:7777/api/status; echo; sleep 5
+          GRABIT_REF=$GITHUB_SHA bash deneme.sh
+          python build/mac-test.py kurulu; S=$?
+          bash deneme.sh geri; for i in $(seq 40); do curl -s -m 1 http://127.0.0.1:7777/api/status | grep -q ytdlp && break; sleep 2; done
+          curl -s http://127.0.0.1:7777/api/status | cut -c1-60; echo " <- geri alininca"
+          exit $S
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: ekran, path: test-out}
