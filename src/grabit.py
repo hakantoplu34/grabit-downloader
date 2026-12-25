@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover
           "(Windows: GrabIt-Baslat.bat, Mac: GrabIt-Baslat.command).\n")
     sys.exit(1)
 
-VERSION = "1.3.1"
+VERSION = "1.3.9"
 APP_NAME = "GrabIt Downloader"
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
@@ -1418,9 +1418,8 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/quit":
                 # Programı kapat: süren indirmeler durdurulur, sonra kaldığı yerden devam eder
-                _mark_running_stopped()
                 self._json({"ok": True})
-                threading.Thread(target=_shutdown, daemon=True).start()
+                quit_app()
                 return
 
             if path == "/api/update/check":
@@ -1431,14 +1430,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "update": {k: UPDATE[k] for k in ("state", "version", "error")}})
 
             if path == "/api/update/apply":
-                if staged_update() is None:
+                if not request_update():
                     return self._err("Kurulmaya hazır güncelleme yok.")
-                RESTART["requested"] = True
-                _mark_running_stopped()
-                kill_children()
-                self._json({"ok": True})
-                threading.Timer(0.4, _trigger_restart).start()
-                return
+                return self._json({"ok": True})
 
             if path == "/api/focus":
                 return self._json({"ok": True, "window": focus_window()})
@@ -1482,6 +1476,21 @@ def _shutdown():
     os._exit(0)
 
 
+def quit_app():
+    _mark_running_stopped()
+    threading.Thread(target=_shutdown, daemon=True).start()
+
+
+def request_update() -> bool:
+    if staged_update() is None:
+        return False
+    RESTART["requested"] = True
+    _mark_running_stopped()
+    kill_children()
+    threading.Timer(0.4, _trigger_restart).start()
+    return True
+
+
 def _ytdlp_age_days() -> int:
     try:
         y, m, d = (int(x) for x in yt_dlp.version.__version__.split(".")[:3])
@@ -1521,6 +1530,36 @@ def _mac_branding():
             info["CFBundleDisplayName"] = APP_NAME
     except Exception:
         pass
+
+
+def _load_ustbar():
+    """Mac üst bar simgesi (web/ustbar.py). Yüklenemezse program simgesiz çalışır."""
+    if not IS_MAC or os.environ.get("GRABIT_NO_TRAY"):
+        return None
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("grabit_ustbar", WEB_DIR / "ustbar.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception as e:  # noqa: BLE001
+        print("  Üst bar simgesi yüklenemedi:", e)
+        return None
+
+
+def _on_window_closing(ustbar):
+    """Kırmızı düğme ve ⌘W pencereyi gizler; ⌘Q ve 'Çık' programı kapatır."""
+    def closing():
+        if ustbar is None or not ustbar.ACTIVE or RESTART["requested"]:
+            return True
+        f = sys._getframe()
+        while f is not None:
+            if f.f_code.co_name == "windowShouldClose_":
+                ustbar.hide_window(WINDOW)
+                return False
+            f = f.f_back
+        return True
+    return closing
 
 
 def focus_window() -> bool:
@@ -1614,11 +1653,14 @@ def main():
     if webview is not None:
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         icon = WEB_DIR / "icon.png"
+        ustbar = _load_ustbar()
         try:
             WINDOW = webview.create_window(
                 APP_NAME, url, width=1060, height=880, min_size=(460, 620),
-                background_color="#0e0f12", text_select=True)
-            webview.start(localization=TR_MENU, icon=str(icon) if icon.exists() else None)
+                background_color="#0e0f12", text_select=True,
+                hidden=ustbar is not None and ustbar.take_hidden_start())
+            WINDOW.events.closing += _on_window_closing(ustbar)
+            webview.start((lambda: ustbar.start(sys.modules[__name__])) if ustbar else None, localization=TR_MENU, icon=str(icon) if icon.exists() else None)
         except Exception as e:  # noqa: BLE001
             print("  Pencere hatası, tarayıcıya geçiliyor:", e)
             WINDOW = None
